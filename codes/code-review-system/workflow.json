@@ -1,0 +1,491 @@
+{
+  "name": "Code Review System - Ollama - Codellama:7b",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "review",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "104079d3-3570-4306-9f10-da587a44f7f6",
+      "name": "Webhook (POST → respond via node)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -1312,
+        -112
+      ],
+      "webhookId": "bba3a8bf-1b31-407a-bb61-bff8ada82415"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body || {};\nreturn [{\n  repoUrl: (b.repoUrl || '').toString().replace(/\\.git$/, '').trim(),\n  branch: (b.branch || 'main').toString().trim(),\n  prUrl: (b.prUrl || '').toString().trim(),\n  question: (b.question || '').toString().trim(),\n  criteria: (b.criteria || '').toString().trim(),\n  model: (b.model || 'codellama:7b').toString().trim(),\n  githubToken: (b.githubToken || '').toString().trim(),\n  ollamaUrl: (b.ollamaUrl || 'http://n8n-network-ollama:11434').toString().replace(/\\/$/, '')\n}];"
+      },
+      "id": "d4b1bf58-8dbb-424a-a2ba-741dba955e04",
+      "name": "Sanitise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1088,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.prUrl}}",
+              "operation": "isEmpty"
+            }
+          ]
+        }
+      },
+      "id": "8ebffca3-da91-4a79-b968-286c03f07737",
+      "name": "Has PR URL? (empty=true ⇒ repo)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -864,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=/usr/bin/git clone --depth 1 --branch {{$json.branch}} {{$json.repoUrl}} /tmp/repo_{{$execution.id}} 2>/dev/null && (\n  for f in README.md README README.MD package.json composer.json pyproject.toml requirements.txt go.mod Cargo.toml pom.xml build.gradle .github/workflows/*; do\n    [ -f \"/tmp/repo_{{$execution.id}}/$f\" ] && echo \"## $f\" && echo '```' && sed -e 's/\\x00//g' \"/tmp/repo_{{$execution.id}}/$f\" && echo '```';\n  done;\n  find /tmp/repo_{{$execution.id}} -type f -regextype posix-extended -regex '.*\\.(js|ts|tsx|jsx|py|java|cpp|c|go|rs|php|rb|kt|swift|cs|sql|md|json|yml|yaml|css|scss)$' | head -80 | while read f; do\n    rel=${f#/tmp/repo_{{$execution.id}}/}; echo \"## $rel\"; echo '```'; sed -e 's/\\x00//g' \"$f\"; echo '```';\n  done\n) || echo 'No source files found'"
+      },
+      "id": "cc287d51-700d-4675-a5dd-dad42ac32214",
+      "name": "Shallow Git Clone (bundle files)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        -416,
+        -208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const bundle = $json.stdout || '';\nconst s = $items('Sanitise',0,0)[0]?.json || {};\nreturn [{ codeBundle: bundle, question: s.question, criteria: s.criteria, model: s.model, ollamaUrl: s.ollamaUrl }];"
+      },
+      "id": "85f1205e-3e73-43ab-b6fc-63b04f8d6eda",
+      "name": "Use Git Bundle",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -192,
+        -208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prUrl = $json.prUrl;\nconst m = prUrl.match(/^https?:\\/\\/github\\.com\\/[^\\/]+\\/[^\\/]+\\/pull\\/\\d+/i);\nif (!m) throw new Error('prUrl must be a valid GitHub PR URL');\nconst base = prUrl.replace(/\\.patch$/i, '').replace(/\\?.*$/, '');\nreturn [{ patchUrl: base + '.patch' }];"
+      },
+      "id": "aed1752a-455c-4e31-b628-5c16c12be9e2",
+      "name": "Build Patch URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.patchUrl}}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "b0d17d51-1fb5-4739-9e6d-8977e4270731",
+      "name": "Get PR Patch (GET required by GitHub)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        -416,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const patch = $json.body || $json || '';\nconst codeBundle = '### PR Patch\\n```diff\\n' + patch + '\\n```';\nconst s = $items('Sanitise',0,0)[0]?.json || {};\nreturn [{ codeBundle, question: s.question, criteria: s.criteria, model: s.model, ollamaUrl: s.ollamaUrl }];"
+      },
+      "id": "943b4441-d160-4721-8591-a01aa6123d33",
+      "name": "Wrap Patch as Bundle",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -192,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst bundles = items.map(i => (i.json?.codeBundle || '').trim()).filter(Boolean);\nlet codeBundle = bundles.join('\\n\\n');\nif (!codeBundle) {\n  const s = $items('Sanitise',0,0)[0]?.json || {};\n  codeBundle = `No code collected. Check inputs.\\n- repoUrl: ${s.repoUrl}\\n- prUrl: ${s.prUrl}\\n- branch: ${s.branch}`;\n}\nconst base = $items('Sanitise',0,0)[0]?.json || {};\nreturn [{ codeBundle, question: base.question, criteria: base.criteria, model: base.model, ollamaUrl: base.ollamaUrl }];"
+      },
+      "id": "78152923-891b-47da-8b25-288cff7c83e7",
+      "name": "Assemble Review Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        32,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const MAX = 120000;\nlet { codeBundle } = $json;\nif ((codeBundle || '').length > MAX) {\n  codeBundle = codeBundle.slice(0, MAX) + \"\\n\\n[...trimmed to fit review request size...]\";\n}\nreturn [{ ...$json, codeBundle }];"
+      },
+      "id": "dd83ecf7-1615-4162-9ba3-c134243d21c6",
+      "name": "Cap Bundle Size (~120k)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { codeBundle, question, criteria, model, ollamaUrl } = $json;\nconst hasQ = !!(question && question.trim());\nconst hasC = !!(criteria && criteria.trim());\nconst directive = hasQ ? `Focus strictly on the user's question/problem.` : `No specific question given. Provide a generic overview.`;\nconst scoring = hasC ? `\\n\\nMarking criteria (score 0-100): ${criteria}\\nAt the end, output a single line: \\\"Score: <NN> / 100\\\".` : '';\nconst prompt = `You are a strict code reviewer. Output concise bullet-point markdown.\\n${directive}\\nAvoid fluff. Include code references (filenames/sections) when possible.\\nIf scoring is requested, you must include: Score: NN / 100.\\n\\n${hasQ ? 'Problem: ' + question + '\\n' : ''}${scoring}\\n\\n### CODE BUNDLE (repo/PR)\\n${codeBundle}`;\nreturn [{ prompt, model: model || 'codellama:7b', ollamaUrl }];"
+      },
+      "id": "0222531c-3ede-4646-b9e0-4dd438749816",
+      "name": "Build Prompt (Q/C aware + bundle)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.ollamaUrl || 'http://n8n-network-ollama:11434'}}/api/generate",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "={{ $json.model || 'codellama:7b' }}"
+            },
+            {
+              "name": "prompt",
+              "value": "={{ $json.prompt }}"
+            },
+            {
+              "name": "stream",
+              "value": "={{ false }}"
+            },
+            {
+              "name": "options",
+              "value": "={{ { temperature: 0.2, top_p: 0.9 } }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "c7efd6c7-c9fe-4c7d-afa7-5bd1f1bf48b9",
+      "name": "Ollama (HTTP Request)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        704,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let body = $json.body ?? $json;\nlet text = '';\nif (typeof body === 'string') {\n  text = body;\n} else if (body && typeof body === 'object') {\n  text = body.response || body.data || body.text || '';\n  if (!text && Array.isArray(body.choices) && body.choices[0]?.message?.content) {\n    text = body.choices[0].message.content;\n  }\n}\ntext = (text || '').toString().trim();\nreturn [{ reviewText: text }];"
+      },
+      "id": "d05a2c84-4a95-417c-850a-9f3421b06d3c",
+      "name": "Parse Ollama Response (robust)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        928,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = ($json.reviewText || '').toString();\nconst criteria = $items('Assemble Review Input',0,0)[0]?.json?.criteria || '';\nlet score = null;\nconst m = text.match(/(\\d{1,3})\\s*\\/\\s*100/);\nif (m) {\n  const n = parseInt(m[1], 10);\n  if (!isNaN(n)) score = Math.max(0, Math.min(100, n));\n}\nconst suffix = criteria && score !== null ? `\\n\\n**Score: ${score} / 100**` : '';\nconst markdown = text + suffix;\nreturn [{ markdown, score }];"
+      },
+      "id": "afcb4368-965e-44e8-89e4-6ff8a13395de",
+      "name": "Build Markdown",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $items('Sanitise',0,0)[0]?.json || {};\nconst md = $json.markdown || '';\nconst score = $json.score;\nconst now = new Date();\nconst pad = (n) => (n < 10 ? '0' + n : '' + n);\nconst timestamp = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}-${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;\nconst filenameBase = `code-review-${timestamp}`;\n\nreturn [{\n  repoUrl: base.repoUrl || '',\n  prUrl: base.prUrl || '',\n  branch: base.branch || '',\n  model: base.model || '',\n  question: base.question || '',\n  criteria: base.criteria || '',\n  summary: md,\n  score: score,\n  created_at: now.toISOString(),\n  timestamp: timestamp,\n  excelFilename: `${filenameBase}.xlsx`\n}];"
+      },
+      "id": "369bf16f-9196-4939-a929-6fe028c52cbe",
+      "name": "Prepare Report Row & Excel Download",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1376,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toFile",
+        "fileFormat": "xlsx",
+        "options": {
+          "compression": "none"
+        }
+      },
+      "id": "548595f7-57a1-48d0-929e-01fe7a86e11b",
+      "name": "Generate Excel Report",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $items('Prepare Report Row & Excel Download',0,0)[0]?.json || {};\nconst excelBinary = $binary.data;\n\nreturn [{\n  json: {\n    success: true,\n    review: row.summary,\n    score: row.score,\n    metadata: {\n      repoUrl: row.repoUrl,\n      prUrl: row.prUrl,\n      branch: row.branch,\n      model: row.model,\n      timestamp: row.timestamp\n    },\n    download: {\n      filename: row.excelFilename,\n      format: 'xlsx'\n    }\n  },\n  binary: {\n    data: excelBinary\n  }\n}];"
+      },
+      "id": "ccc2ea4a-b7e0-4236-a194-80ff600138a7",
+      "name": "Assemble Response with Excel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1824,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "789cfa56-371b-4f28-a1a4-bb6be8bd74c7",
+      "name": "Return Excel Download",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2048,
+        -112
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook (POST → respond via node)": {
+      "main": [
+        [
+          {
+            "node": "Sanitise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitise": {
+      "main": [
+        [
+          {
+            "node": "Has PR URL? (empty=true ⇒ repo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has PR URL? (empty=true ⇒ repo)": {
+      "main": [
+        [
+          {
+            "node": "Shallow Git Clone (bundle files)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Patch URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shallow Git Clone (bundle files)": {
+      "main": [
+        [
+          {
+            "node": "Use Git Bundle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use Git Bundle": {
+      "main": [
+        [
+          {
+            "node": "Assemble Review Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Patch URL": {
+      "main": [
+        [
+          {
+            "node": "Get PR Patch (GET required by GitHub)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PR Patch (GET required by GitHub)": {
+      "main": [
+        [
+          {
+            "node": "Wrap Patch as Bundle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wrap Patch as Bundle": {
+      "main": [
+        [
+          {
+            "node": "Assemble Review Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Review Input": {
+      "main": [
+        [
+          {
+            "node": "Cap Bundle Size (~120k)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cap Bundle Size (~120k)": {
+      "main": [
+        [
+          {
+            "node": "Build Prompt (Q/C aware + bundle)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Prompt (Q/C aware + bundle)": {
+      "main": [
+        [
+          {
+            "node": "Ollama (HTTP Request)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama (HTTP Request)": {
+      "main": [
+        [
+          {
+            "node": "Parse Ollama Response (robust)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Ollama Response (robust)": {
+      "main": [
+        [
+          {
+            "node": "Build Markdown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Markdown": {
+      "main": [
+        [
+          {
+            "node": "Prepare Report Row & Excel Download",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Report Row & Excel Download": {
+      "main": [
+        [
+          {
+            "node": "Generate Excel Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Excel Report": {
+      "main": [
+        [
+          {
+            "node": "Assemble Response with Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Response with Excel": {
+      "main": [
+        [
+          {
+            "node": "Return Excel Download",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "47c3aaa1-c0f6-4dd7-b306-b3ddb7d33943",
+  "meta": {
+    "instanceId": "636396f02b6571e40d8fe91cba550515c0cdc0e7d314c210e00b02256375a796"
+  },
+  "id": "46m9NJHtzjvtlyvi",
+  "tags": []
+}

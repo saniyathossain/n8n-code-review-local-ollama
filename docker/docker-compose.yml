@@ -1,0 +1,200 @@
+services:
+  postgres:
+    image: postgres:15
+    restart: unless-stopped
+    env_file:
+      - .envs/postgres.env
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-data.sh:/docker-entrypoint-initdb.d/init-data.sh
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h localhost -U ${POSTGRES_USER:-root} -d ${POSTGRES_DB:-n8n}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+        reservations:
+          memory: 512m
+    networks:
+      n8n-network:
+        aliases:
+          - n8n-network-postgres
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  n8n:
+    build:
+      context: ${DOCKER_BUILD_CONTEXT_DIR:-../}
+      dockerfile: docker/n8n/Dockerfile
+      target: ${DOCKER_BUILD_MODE:-dev}
+      args:
+        N8N_PLUGINS: ${N8N_PLUGINS:-all}
+    restart: unless-stopped
+    env_file:
+      - .envs/postgres.env
+      - .envs/n8n.env
+      - .envs/ollama.env
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ${DOCKER_VOLUME_CODES_ROOT_DIR:-../codes/}:/home/node/codes
+    deploy:
+      resources:
+        limits:
+          memory: 3g
+        reservations:
+          memory: 1g
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      n8n-network:
+        aliases:
+          - n8n-network-n8n
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    env_file:
+      - .envs/ollama.env
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      # Core Ollama settings
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-1}
+      - OLLAMA_NUM_CTX=${OLLAMA_NUM_CTX:-2048}
+      - OLLAMA_NUM_PREDICT=${OLLAMA_NUM_PREDICT:-128}
+      - OLLAMA_NUM_GPU=${OLLAMA_NUM_GPU:-0}
+      - OLLAMA_NUM_THREAD=${OLLAMA_NUM_THREAD:-8}
+
+      # Memory management for Apple Silicon
+      - OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:11434}
+      - OLLAMA_ORIGINS=${OLLAMA_ORIGINS:-*}
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-5m}
+      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-1}
+      - OLLAMA_NOHISTORY=${OLLAMA_NOHISTORY:-false}
+      - OLLAMA_VERBOSE=${OLLAMA_VERBOSE:-false}
+
+      # Performance tuning for M4 Air
+      - OLLAMA_LLM_LIBRARY=${OLLAMA_LLM_LIBRARY:-cpu}
+      - OLLAMA_NUM_CTX_LIMIT=${OLLAMA_NUM_CTX_LIMIT:-4096}
+      - OLLAMA_FLASH_ATTENTION=${OLLAMA_FLASH_ATTENTION:-false}
+      - OLLAMA_RUNNER_CPU_FEATURES=${OLLAMA_RUNNER_CPU_FEATURES:-}
+
+      # Apple Silicon specific optimizations
+      - GGML_METAL_NDEBUG=${GGML_METAL_NDEBUG:-1}
+      - GGML_METAL_PATH_RESOURCES=${GGML_METAL_PATH_RESOURCES:-}
+
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 10s bash -c 'echo > /dev/tcp/localhost/11434' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '${OLLAMA_CPU_LIMIT:-4.0}'
+          memory: ${OLLAMA_MEMORY_LIMIT:-8g}
+        reservations:
+          cpus: '${OLLAMA_CPU_RESERVATION:-1.0}'
+          memory: ${OLLAMA_MEMORY_RESERVATION:-2g}
+    ulimits:
+      memlock:
+        soft: ${OLLAMA_MEMLOCK_SOFT:--1}
+        hard: ${OLLAMA_MEMLOCK_HARD:--1}
+      nofile:
+        soft: ${OLLAMA_NOFILE_SOFT:-65536}
+        hard: ${OLLAMA_NOFILE_HARD:-65536}
+    networks:
+      n8n-network:
+        aliases:
+          - n8n-network-ollama
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    platform: linux/arm64
+    # Uncomment for GPU support (requires nvidia-docker)
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+  ollama-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: ollama-webui
+    restart: unless-stopped
+
+    # Resource limits for web UI
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 1G
+
+    cpus: 0.5
+    mem_limit: 1g
+    ports:
+      - "${CADVISOR_PORT:-8092}:8080"
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+    volumes:
+      - ollama_webui_data:/app/backend/data
+    networks:
+      n8n-network:
+        aliases:
+          - n8n-network-ollamap-webui
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: cadvisor
+    restart: unless-stopped
+    ports:
+      - "${CADVISOR_PORT:-8091}:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:rw
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512m
+    networks:
+      n8n-network:
+        aliases:
+          - n8n-network-cadvisor
+    profiles:
+      - monitoring
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  n8n-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+  n8n_data:
+    driver: local
+  ollama_data:
+    driver: local
+  ollama_webui_data:
+    driver: local
